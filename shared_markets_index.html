@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="fa">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ارزهای مشترک Nobitex & Toobit</title>
+  <style>
+    body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial;padding:18px;background:#0f172a;color:#e6eef8}
+    .card{background:linear-gradient(180deg,#0b1220 0%, #071021 100%);border-radius:12px;padding:14px;box-shadow:0 6px 20px rgba(2,6,23,.6)}
+    h1{font-size:20px;margin:0 0 10px}
+    label{font-size:13px;display:block;margin:8px 0}
+    input,select,button,textarea{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,.06);background:transparent;color:inherit}
+    button{cursor:pointer;margin-top:8px}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;border-bottom:1px solid rgba(255,255,255,.04);text-align:left}
+    .muted{color:#9fb0c8;font-size:13px}
+    .row{display:flex;gap:8px}
+    .col{flex:1}
+    pre{white-space:pre-wrap;background:rgba(255,255,255,.02);padding:8px;border-radius:8px}
+    .hint{font-size:13px;color:#9fb0c8;margin-top:8px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>مشتراک ارزها — Nobitex ↔ Toobit</h1>
+    <p class="muted">این صفحه سعی می‌کند لیست نمادهای لیست‌شده در نوبیتکس و Toobit را واکشی کند و اشتراک آن‌ها را نشان دهد. اگر APIها/CORS مانع شد، دستورالعمل برای رفع در پایین آمده.</p>
+
+    <label>آدرس پروکسی CORS (اختیاری)
+      <input id="cors" placeholder="مثال: https://api.allorigins.win/raw?url=" />
+    </label>
+
+    <label>نوبیتکس — لیست URLهای پیشنهادی (می‌توانید از بین آن‌ها انتخاب کنید یا خالی بگذارید)
+      <select id="nobUrls">
+        <option value="https://api.nobitex.ir/v2/market/markets">https://api.nobitex.ir/v2/market/markets</option>
+        <option value="https://apidocs.nobitex.ir/">https://apidocs.nobitex.ir/ (doc site)</option>
+        <option value="https://nobitex.ir/markets">https://nobitex.ir/markets</option>
+      </select>
+    </label>
+
+    <label>Toobit — لیست URLهای پیشنهادی
+      <select id="tooUrls">
+        <option value="https://api.toobit.com/spot/v1/public/symbols">https://api.toobit.com/spot/v1/public/symbols</option>
+        <option value="https://api.toobit.com/v1/public/symbols">https://api.toobit.com/v1/public/symbols</option>
+        <option value="https://www.toobit.com/en-US/markets">https://www.toobit.com/en-US/markets</option>
+      </select>
+    </label>
+
+    <div class="row">
+      <div class="col">
+        <button id="fetchBtn">گرفتن لیست مشترک</button>
+      </div>
+      <div class="col">
+        <button id="clearBtn">پاک‌سازی</button>
+      </div>
+    </div>
+
+    <div id="status" class="hint">وضعیت: آماده</div>
+
+    <div id="results" style="display:none">
+      <h2 style="margin-top:14px">نتیجه</h2>
+      <div id="summary" class="muted"></div>
+      <table id="tbl">
+        <thead><tr><th>ردیف</th><th>نماد (Base)</th><th>نمادها در هر صرافی (نمونه)</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+
+      <h3 style="margin-top:12px">لاگ و پیغام‌ها</h3>
+      <pre id="log"></pre>
+    </div>
+
+    <div style="margin-top:14px" class="muted">
+      <strong>تذکر:</strong> بعضی از APIها اجازهٔ درخواست مستقیم از مرورگر (CORS) را نمی‌دهند. اگر پیغام خطا دیدی، یکی از راه‌ها:
+      <ol>
+        <li>یک <strong>CORS proxy</strong> امن بساز یا از Cloudflare Worker / Netlify Function استفاده کن و آدرسش را در کادر بالایی قرار بده.</li>
+        <li>فایل را در هاست (GitHub Pages) قرار بده و در صورت نیاز یک پروکسی سرور کوچک بساز.</li>
+        <li>می‌تونم برایت یک نمونه Cloudflare Worker-proxy بنویسم تا مستقیم کار کنه.</li>
+      </ol>
+    </div>
+  </div>
+
+  <script>
+    // utility
+    const $ = id => document.getElementById(id);
+    const log = msg => { $('log').textContent += msg + '\n'; $('status').textContent = 'وضعیت: ' + msg; };
+
+    function normalizeSymbol(s){
+      if(!s) return null;
+      // normalize common separators and case, keep base token
+      s = s.toUpperCase().replace("-","/").replace("_","/");
+      // if pair like BTC/USDT -> return BTC
+      if(s.includes('/')) return s.split('/')[0].trim();
+      // if contains non-letters/digits trim
+      return s.replace(/[^A-Z0-9]/g,'').trim();
+    }
+
+    async function tryFetch(url){
+      try{
+        const r = await fetch(url);
+        if(!r.ok) throw new Error('HTTP ' + r.status);
+        const ct = r.headers.get('content-type') || '';
+        const txt = await r.text();
+        try{ if(ct.includes('application/json') || txt.trim().startsWith('{') || txt.trim().startsWith('[')) return {type:'json', json: JSON.parse(txt)}; }catch(e){}
+        return {type:'html', text: txt};
+      }catch(err){
+        throw err;
+      }
+    }
+
+    function extractFromJson(data){
+      const set = new Set();
+      function pushToken(t){ if(!t) return; const s=normalizeSymbol(String(t)); if(s && s.length<=8) set.add(s); }
+      if(Array.isArray(data)){
+        data.forEach(item=>{
+          if(typeof item === 'string') pushToken(item);
+          else if(item){
+            // common keys
+            ['symbol','base','baseCurrency','baseAsset','pair','name','market'].forEach(k=>{ if(item[k]) pushToken(item[k]); });
+            // flatten object values
+            Object.values(item).forEach(v=>{ if(typeof v === 'string') pushToken(v); });
+          }
+        });
+      }else if(typeof data === 'object'){
+        Object.values(data).forEach(v=>{
+          if(Array.isArray(v)) v.forEach(x=>{ if(typeof x === 'string') pushToken(x); else if(x && x.symbol) pushToken(x.symbol); });
+        });
+      }
+      return Array.from(set);
+    }
+
+    function extractFromHtml(txt){
+      // naive extraction: find tokens like BTC,ETH,USDT (2-6 uppercase letters) and filter
+      const cand = new Set();
+      const rex = /\b([A-Z]{2,6})\b/g;
+      let m;
+      // convert Persian/Arabic digits to latin? assume page contains latin tickers
+      const upper = txt.toUpperCase();
+      while((m = rex.exec(upper))){ cand.add(m[1]); }
+      // filter by common noise tokens
+      ['THE','AND','FOR','H1','H2','USD','IRR','EUR','JPY','BTC','USDT'];
+      return Array.from(cand).sort();
+    }
+
+    async function fetchSymbols(rawUrl, proxy){
+      const url = proxy ? (proxy + encodeURIComponent(rawUrl)) : rawUrl;
+      log('در حال تلاش برای واکشی: ' + rawUrl);
+      const res = await tryFetch(url);
+      if(res.type === 'json'){
+        log('پاسخ JSON دریافت شد');
+        return extractFromJson(res.json);
+      }else{
+        log('پاسخ HTML دریافت شد — استخراج نمادها');
+        return extractFromHtml(res.text);
+      }
+    }
+
+    function intersect(a,b){
+      const setB = new Set(b);
+      return a.filter(x=>setB.has(x)).sort((x,y)=>x.localeCompare(y));
+    }
+
+    $('fetchBtn').addEventListener('click', async ()=>{
+      $('results').style.display='none'; $('tbody').innerHTML=''; $('log').textContent='';
+      const proxy = $('cors').value.trim();
+      const nobUrl = $('nobUrls').value;
+      const tooUrl = $('tooUrls').value;
+
+      try{
+        log('شروع');
+        const [nob, too] = await Promise.all([
+          fetchSymbols(nobUrl, proxy).catch(e=>{ log('نوبیتکس خطا: '+e.message); return []; }),
+          fetchSymbols(tooUrl, proxy).catch(e=>{ log('Toobit خطا: '+e.message); return []; })
+        ]);
+
+        log('تعداد نمادهای استخراج‌شده — نوبیتکس: ' + nob.length + ' ، Toobit: ' + too.length);
+        const commons = intersect(nob, too);
+        log('مشترک: ' + commons.length + ' نماد');
+
+        $('summary').textContent = `نوبیتکس: ${nob.length} نماد — Toobit: ${too.length} نماد — مشترک: ${commons.length}`;
+        const tbody = $('tbody');
+        commons.forEach((sym,i)=>{
+          const tr = document.createElement('tr');
+          const td1 = document.createElement('td'); td1.textContent = i+1;
+          const td2 = document.createElement('td'); td2.textContent = sym;
+          const td3 = document.createElement('td'); td3.textContent = `نمونه‌ها: ${sym}/USDT , ${sym}/BTC`;
+          tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+          tbody.appendChild(tr);
+        });
+        $('results').style.display = 'block';
+        log('پایان');
+      }catch(err){
+        log('خطای کلی: ' + err.message);
+      }
+    });
+
+    $('clearBtn').addEventListener('click', ()=>{
+      $('tbody').innerHTML=''; $('results').style.display='none'; $('log').textContent=''; $('status').textContent='وضعیت: آماده';
+    });
+
+  </script>
+</body>
+</html>
